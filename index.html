@@ -343,7 +343,6 @@
   </div>
 
   <script>
-    // Lightweight, fast inline SVGs
     const ICONS = {
       play: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
       pause: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>',
@@ -389,20 +388,20 @@
         streamUrl: 'https://drive.uber.radio/uber/bollywoodlove/icecast.audio'
       },
       {
-        id: 'akashwani-mumbai',
-        name: 'Akashwani Mumbai',
-        description: 'AIR Mumbai • News, Culture & Live',
+        id: 'akashwani-gold',
+        name: 'Akashwani FM Gold',
+        description: 'AIR • News, Classics & Live',
         icon: 'landmark',
         color: 'linear-gradient(135deg, #0984e3, #74b9ff)',
-        streamUrl: 'https://airhlspush.pc.cdn.bitgravity.com/httppush/hlspbaudio010/hlspbaudio010_Auto.m3u8'
+        streamUrl: 'https://d3r9rhourdc02u.cloudfront.net/assets/radio/airdelhi03/air003_Auto.m3u8'
       },
       {
-        id: 'vividh-bharati-mumbai',
-        name: 'Vividh Bharati Mumbai',
+        id: 'vividh-bharati',
+        name: 'Vividh Bharati',
         description: 'AIR Vividh Bharati • Classic Hits & Sangeet',
         icon: 'radio',
         color: 'linear-gradient(135deg, #e17055, #d63031)',
-        streamUrl: 'https://airhlspush.pc.cdn.bitgravity.com/httppush/hlspbaudio011/hlspbaudio011_Auto.m3u8'
+        streamUrl: 'https://d3hrxqn1tritdh.cloudfront.net/146ed6ec6dea5a24/146ed6ec6dea5a24.m3u8'
       }
     ];
 
@@ -418,7 +417,7 @@
     let currentStation = null;
     let hlsInstance = null;
 
-    // Fast Equalizer Setup
+    // Equalizer Setup
     const docFrag = document.createDocumentFragment();
     for (let i = 0; i < 24; i++) {
       const bar = document.createElement('div');
@@ -453,7 +452,7 @@
     }
     renderStations();
 
-    // Lockscreen & Control Center Integration
+    // Lockscreen & CarPlay Integration
     function updateMediaSession(station) {
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -463,40 +462,64 @@
           artwork: [{ src: window.generatedAppIcon || '', sizes: '180x180', type: 'image/png' }]
         });
 
-        navigator.mediaSession.setActionHandler('play', () => audio.play());
+        navigator.mediaSession.setActionHandler('play', () => {
+          if (!audio.currentSrc && currentStation) {
+            playStation(currentStation);
+          } else {
+            audio.play();
+          }
+        });
         navigator.mediaSession.setActionHandler('pause', () => audio.pause());
         navigator.mediaSession.setActionHandler('nexttrack', () => changeStation(1));
         navigator.mediaSession.setActionHandler('previoustrack', () => changeStation(-1));
       }
     }
 
-    function setPlaybackState(isPlaying) {
+    function setPlaybackState(isPlaying, customStatus = null) {
       if (isPlaying) {
         visualizer.classList.add('active');
         liveBadge.classList.add('live');
-        statusText.textContent = "ON AIR";
+        statusText.textContent = customStatus || "ON AIR";
         if (currentStation) updateCardState(currentStation.id, true);
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
       } else {
         visualizer.classList.remove('active');
         liveBadge.classList.remove('live');
-        statusText.textContent = "PAUSED";
+        statusText.textContent = customStatus || "PAUSED";
         if (currentStation) updateCardState(currentStation.id, false);
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
       }
     }
 
-    // Lazy load HLS library only if required
+    // Lazy load HLS library only when needed
     function loadHlsLibrary(callback) {
       if (window.Hls) return callback();
       const s = document.createElement('script');
       s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.8/dist/hls.light.min.js';
       s.onload = callback;
+      s.onerror = () => {
+        nowPlayingText.textContent = "Stream player failed to load";
+        setPlaybackState(false, "OFFLINE");
+      };
       document.head.appendChild(s);
     }
 
-    // Attach stream (supports native HLS on iOS & desktop fallback)
-    function attachStream(url) {
+    function startAudioPlayback(station) {
+      const playPromise = audio.play();
+      if (playPromise !== undefined) {
+        playPromise.then(() => {
+          updateMediaSession(station);
+        }).catch(() => {
+          nowPlayingText.textContent = station.name;
+          setPlaybackState(false, "TAP TO LISTEN");
+        });
+      }
+    }
+
+    // Attach stream (supports native HLS on iOS & hls.js fallback)
+    function attachAndPlay(station) {
+      const url = station.streamUrl;
+
       if (hlsInstance) {
         hlsInstance.destroy();
         hlsInstance = null;
@@ -505,19 +528,38 @@
       if (url.includes('.m3u8')) {
         if (audio.canPlayType('application/vnd.apple.mpegurl')) {
           audio.src = url;
+          audio.load();
+          startAudioPlayback(station);
         } else {
           loadHlsLibrary(() => {
+            if (!currentStation || currentStation.id !== station.id) return;
+
             if (window.Hls && Hls.isSupported()) {
+              audio.removeAttribute('src');
+              audio.load();
               hlsInstance = new Hls({ enableWorker: true, lowLatencyMode: true });
               hlsInstance.loadSource(url);
               hlsInstance.attachMedia(audio);
+              hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+                startAudioPlayback(station);
+              });
+              hlsInstance.on(Hls.Events.ERROR, (_, data) => {
+                if (data.fatal) {
+                  nowPlayingText.textContent = "Stream temporarily unavailable";
+                  setPlaybackState(false, "OFFLINE");
+                }
+              });
             } else {
               audio.src = url;
+              audio.load();
+              startAudioPlayback(station);
             }
           });
         }
       } else {
         audio.src = url + (url.includes('?') ? '&' : '?') + 'nocache=' + Date.now();
+        audio.load();
+        startAudioPlayback(station);
       }
     }
 
@@ -533,28 +575,7 @@
       statusText.textContent = "CONNECTING...";
       nowPlayingText.textContent = station.name;
 
-      attachStream(station.streamUrl);
-      audio.load();
-
-      const playPromise = audio.play();
-      if (playPromise !== undefined) {
-        playPromise.then(() => {
-          updateMediaSession(station);
-        }).catch(() => {
-          // Handled Autoplay restriction
-          statusText.textContent = "TAP TO LISTEN";
-          nowPlayingText.textContent = station.name;
-          setPlaybackState(false);
-
-          const handleUserInteraction = () => {
-            audio.play().then(() => updateMediaSession(station));
-            window.removeEventListener('click', handleUserInteraction);
-            window.removeEventListener('touchstart', handleUserInteraction);
-          };
-          window.addEventListener('click', handleUserInteraction);
-          window.addEventListener('touchstart', handleUserInteraction);
-        });
-      }
+      attachAndPlay(station);
     }
 
     function togglePlay(stationId) {
@@ -574,7 +595,7 @@
 
     function changeStation(step) {
       const currentIndex = currentStation ? stations.findIndex(s => s.id === currentStation.id) : 0;
-      let nextIndex = (currentIndex + step + stations.length) % stations.length;
+      const nextIndex = (currentIndex + step + stations.length) % stations.length;
       playStation(stations[nextIndex]);
     }
 
@@ -601,9 +622,8 @@
     audio.addEventListener('pause', () => setPlaybackState(false));
     audio.addEventListener('waiting', () => { statusText.textContent = "BUFFERING"; });
     audio.addEventListener('error', () => {
-      statusText.textContent = "OFFLINE";
       nowPlayingText.textContent = "Stream temporarily unavailable";
-      setPlaybackState(false);
+      setPlaybackState(false, "OFFLINE");
     });
 
     nextBtn.addEventListener('click', () => changeStation(1));
@@ -622,7 +642,7 @@
       }
     });
 
-    // Deferred App Icon & Manifest Generator (Runs after paint)
+    // Deferred App Icon & Manifest Generator
     setTimeout(() => {
       const canvas = document.createElement('canvas');
       canvas.width = 180;
@@ -644,6 +664,7 @@
       ctx.fill();
 
       ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
       if (ctx.roundRect) ctx.roundRect(52, 75, 76, 44, 10);
       else ctx.rect(52, 75, 76, 44);
       ctx.fill();
